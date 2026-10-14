@@ -1,5 +1,8 @@
 #!/bin/bash
 
+ROOT=$(dirname "$(readlink -f "$0")")
+UTILS="$ROOT/utils"
+
 LOG_FILE=/var/log/k3-slt-evb-test.log
 
 # 清空日志文件
@@ -67,21 +70,40 @@ test_ddr() {
 
             # 每个进程测试 10MB 内存，循环 1 次
             TEST_MEM_MB=10
-            MEMTESTER_JOBS=4
+            MEMTESTER_JOBS=8        # 普通核进程数（索引 0-7）
+            MEMTESTER_JOBS_AI=8     # AI核进程数（索引 8-15）
             declare -a MEMTESTER_PIDS
 
-            for job in $(seq 1 $MEMTESTER_JOBS); do
+            # 普通核：直接运行 memtester（索引 0-7）
+            for job in $(seq 0 $((MEMTESTER_JOBS - 1))); do
                 memtester ${TEST_MEM_MB}M 1 >> "/tmp/memtester_job${job}.log" 2>&1 &
                 MEMTESTER_PIDS[$job]=$!
             done
 
+            # AI核：通过 stress_ng_ai_cpu.sh 运行 memtester（索引 8-15）
+            for job in $(seq 0 $((MEMTESTER_JOBS_AI - 1))); do
+                ai_job=$((job + MEMTESTER_JOBS))
+                "$UTILS/stress_ng_ai_cpu.sh" memtester ${TEST_MEM_MB}M 1 >> "/tmp/memtester_job${ai_job}.log" 2>&1 &
+                MEMTESTER_PIDS[$ai_job]=$!
+            done
+
             DDR_FAIL=0
-            for job in $(seq 1 $MEMTESTER_JOBS); do
+            # 等待普通核进程（索引 0-7）
+            for job in $(seq 0 $((MEMTESTER_JOBS - 1))); do
                 if ! wait "${MEMTESTER_PIDS[$job]}"; then
                     DDR_FAIL=1
                 fi
                 cat "/tmp/memtester_job${job}.log" >> "$ddr_temp_log"
                 rm -f "/tmp/memtester_job${job}.log"
+            done
+            # 等待 AI 核进程（索引 8-15）
+            for job in $(seq 0 $((MEMTESTER_JOBS_AI - 1))); do
+                ai_job=$((job + MEMTESTER_JOBS))
+                if ! wait "${MEMTESTER_PIDS[$ai_job]}"; then
+                    DDR_FAIL=1
+                fi
+                cat "/tmp/memtester_job${ai_job}.log" >> "$ddr_temp_log"
+                rm -f "/tmp/memtester_job${ai_job}.log"
             done
 
             if [ $DDR_FAIL -eq 0 ]; then
